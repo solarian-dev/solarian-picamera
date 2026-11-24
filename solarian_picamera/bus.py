@@ -184,6 +184,28 @@ def release_leftover_cameras(
             logger.debug("SIGKILL pid %s failed", pid, exc_info=True)
 
 
+def isp_output_size(cfg) -> tuple[int, int]:
+    """``(width, height)`` the ISP delivers frames at: the sensor's, or the observation's.
+
+    Once ``archive_*`` and ``resize_*`` agree, the archive and the observation
+    both take the frame at that size (``CameraBus.archive_and_finish``), and the
+    ISP can scale it in hardware: a quarter of the bytes to copy out of the
+    frame buffer and no resize, 5 ms a frame off 2028x1520 on a Pi 5. Only for
+    the sensor's aspect; another would be a crop, which changes the view.
+    """
+    sensor = (int(cfg.width), int(cfg.height))
+    resize = (cfg.resize_width, cfg.resize_height)
+    if None in resize or resize != (cfg.archive_width, cfg.archive_height):
+        return sensor
+    # resize_* is after rotation, the ISP before it.
+    width, height = (int(v) for v in (resize[::-1] if cfg.rotation in (90, -90) else resize))
+    if width > sensor[0] or height > sensor[1]:
+        return sensor
+    if abs(width / height - sensor[0] / sensor[1]) > 0.01:
+        return sensor
+    return width, height
+
+
 class PiCameraBus(CameraBus):
     """Sensor bus for Raspberry Pi CSI cameras via picamera2.
 
@@ -251,7 +273,17 @@ class PiCameraBus(CameraBus):
         cfg = self._cfg()
         # Instantiate only here (after fork/reconnect in the module child process).
         self.picam2 = Picamera2(camera_num=camera_num)
-        main = {"format": "RGB888", "size": (int(cfg.width), int(cfg.height))}
+        sensor_size = (int(cfg.width), int(cfg.height))
+        output_size = isp_output_size(cfg)
+        isp = {}
+        if output_size != sensor_size:
+            from libcamera import ColorSpace
+
+            # The sensor mode stays the full-size one, so the ISP scales the
+            # whole frame and the field of view does not change. libcamera
+            # picks SMPTE170M for a small stream; Rec709 is what the full-size
+            # frame comes in, and so what everything recorded from it looks like.
+            isp = {"sensor": {"output_size": sensor_size}, "colour_space": ColorSpace.Rec709()}
         controls = {"FrameRate": float(cfg.fps)}
         if cfg.exposure_value is not None:
             controls["ExposureValue"] = float(cfg.exposure_value)
@@ -267,13 +299,16 @@ class PiCameraBus(CameraBus):
             controls["AeEnable"] = False
         try:
             config = self.picam2.create_video_configuration(
-                main=main,
+                main={"format": "RGB888", "size": output_size},
                 controls=controls,
                 buffer_count=int(self.buffer_count),
+                **isp,
             )
         except TypeError:
+            # An older picamera2, which may not pin the sensor mode either; a
+            # small stream could then come from a cropped one.
             config = self.picam2.create_video_configuration(
-                main=main,
+                main={"format": "RGB888", "size": sensor_size},
                 controls=controls,
             )
         self.picam2.configure(config)

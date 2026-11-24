@@ -67,8 +67,8 @@ class FakePicamera2:
         #: small, so a leak here is a stalled camera a few frames later.
         self.outstanding = 0
 
-    def create_video_configuration(self, main=None, controls=None, buffer_count=None):
-        return {"main": main, "controls": controls, "buffer_count": buffer_count}
+    def create_video_configuration(self, main=None, controls=None, buffer_count=None, **extra):
+        return {"main": main, "controls": controls, "buffer_count": buffer_count, **extra}
 
     def configure(self, config):
         self.config = config
@@ -131,6 +131,9 @@ def fake_picamera2(monkeypatch):
     mod = types.ModuleType("picamera2")
     mod.Picamera2 = FakePicamera2
     monkeypatch.setitem(sys.modules, "picamera2", mod)
+    libcamera = types.ModuleType("libcamera")
+    libcamera.ColorSpace = SimpleNamespace(Rec709=lambda: "Rec709")
+    monkeypatch.setitem(sys.modules, "libcamera", libcamera)
     monkeypatch.setattr("solarian_picamera.bus.time.sleep", lambda *_a, **_k: None)
     monkeypatch.setattr(
         "solarian_picamera.bus.release_leftover_cameras", lambda **_k: None
@@ -159,6 +162,31 @@ def test_read_returns_frame(fake_picamera2):
     assert fake_picamera2.instances[0].captures == 1
     assert fake_picamera2.instances[0].last_wait == bus.capture_timeout_s
     assert fake_picamera2.instances[0].config["buffer_count"] == 6
+
+
+def test_the_isp_scales_to_the_size_the_archive_and_observation_share(fake_picamera2):
+    bus = _bus(resize_width=4, resize_height=3, archive_width=4, archive_height=3)
+    bus.connect()
+    config = fake_picamera2.instances[0].config
+    assert config["main"]["size"] == (4, 3)
+    assert config["sensor"] == {"output_size": (8, 6)}, "the full-size mode keeps the view"
+    assert config["colour_space"] == "Rec709"
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        dict(resize_width=4, resize_height=3),  # the archive takes the full frame
+        dict(resize_width=4, resize_height=4, archive_width=4, archive_height=4),  # a crop
+        dict(resize_width=16, resize_height=12, archive_width=16, archive_height=12),
+    ],
+)
+def test_the_sensor_size_is_captured_when_the_isp_cannot_scale_for_both(fake_picamera2, overrides):
+    bus = _bus(**overrides)
+    bus.connect()
+    config = fake_picamera2.instances[0].config
+    assert config["main"]["size"] == (8, 6)
+    assert "sensor" not in config
 
 
 def test_the_sensors_own_timestamp_dates_the_capture(fake_picamera2):
