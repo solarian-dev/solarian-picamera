@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import fcntl
 import os
 import signal
 import threading
@@ -36,6 +37,8 @@ class Rotation(int, Enum):
 #: elsewhere this module is imported but never run against real hardware, and
 #: on a board that does not suspend the two clocks agree anyway.
 _SENSOR_CLOCK = getattr(time, "CLOCK_BOOTTIME", time.CLOCK_MONOTONIC)
+
+_OPEN_LOCK_PATH = "/tmp/solarian-picamera-open.lock"
 
 # CSI cameras (IMX477 HQ especially) drop frames or stall on ribbon/power
 # glitches. libcamera's dequeue watchdog is ~1s; after that capture_array
@@ -271,8 +274,6 @@ class PiCameraBus(CameraBus):
         camera_num = self._camera_num()
         Picamera2 = self._picamera2_class()
         cfg = self._cfg()
-        # Instantiate only here (after fork/reconnect in the module child process).
-        self.picam2 = Picamera2(camera_num=camera_num)
         sensor_size = (int(cfg.width), int(cfg.height))
         output_size = isp_output_size(cfg)
         isp = {}
@@ -297,22 +298,28 @@ class PiCameraBus(CameraBus):
             controls["AnalogueGain"] = float(cfg.gain)
         if cfg.shutter is not None and cfg.gain is not None:
             controls["AeEnable"] = False
-        try:
-            config = self.picam2.create_video_configuration(
-                main={"format": "RGB888", "size": output_size},
-                controls=controls,
-                buffer_count=int(self.buffer_count),
-                **isp,
-            )
-        except TypeError:
-            # An older picamera2, which may not pin the sensor mode either; a
-            # small stream could then come from a cropped one.
-            config = self.picam2.create_video_configuration(
-                main={"format": "RGB888", "size": sensor_size},
-                controls=controls,
-            )
-        self.picam2.configure(config)
-        self.picam2.start()
+        # libcamera fails one start ("Broken pipe") when two processes bring up
+        # their CSI cameras at once, so the opens queue on a host-wide lock.
+        with open(_OPEN_LOCK_PATH, "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            # Instantiate only here (after fork/reconnect in the module child process).
+            self.picam2 = Picamera2(camera_num=camera_num)
+            try:
+                config = self.picam2.create_video_configuration(
+                    main={"format": "RGB888", "size": output_size},
+                    controls=controls,
+                    buffer_count=int(self.buffer_count),
+                    **isp,
+                )
+            except TypeError:
+                # An older picamera2, which may not pin the sensor mode either; a
+                # small stream could then come from a cropped one.
+                config = self.picam2.create_video_configuration(
+                    main={"format": "RGB888", "size": sensor_size},
+                    controls=controls,
+                )
+            self.picam2.configure(config)
+            self.picam2.start()
         if settle > 0:
             time.sleep(settle)
 
