@@ -9,6 +9,6 @@ from solarian_picamera.camera import PiCamera
 from solarian_picamera.config import PiCameraSensorConfig
 from solarian_picamera.module import PiCameraConfig, PiCameraModule
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 
 __all__ = ["PiCamera", "PiCameraConfig", "PiCameraModule", "PiCameraSensorConfig"]

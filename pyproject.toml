@@ -1,6 +1,6 @@
 [project]
 name = "solarian-picamera"
-version = "0.1.0"
+version = "0.1.1"
 description = "Raspberry Pi CSI camera module, sensor and bus plugin for Solarian robotics framework"
 authors = [
     {name = "Raul Garreta", email = "raul@solarian.dev"}
@@ -14,7 +14,7 @@ requires-python = ">=3.10"
 # and is imported only where the camera is opened, so the module classes (and
 # the robot schema built from them) import on any machine.
 dependencies = [
-    "solarian>=0.2.0",
+    "solarian>=0.7.0",
     "numpy",
     "opencv-python",
     "pydantic",
